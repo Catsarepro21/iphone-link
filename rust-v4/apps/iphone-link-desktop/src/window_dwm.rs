@@ -238,6 +238,7 @@ extern "system" {
     ) -> *mut c_void;
     fn DestroyWindow(hwnd: *mut c_void) -> i32;
     fn ShowWindow(hwnd: *mut c_void, nCmdShow: i32) -> i32;
+    fn IsZoomed(hwnd: *mut c_void) -> i32;
     fn UpdateWindow(hwnd: *mut c_void) -> i32;
     fn SetWindowPos(
         hwnd: *mut c_void,
@@ -574,6 +575,168 @@ pub fn apply_true_files_acrylic_backdrop(hwnd: *mut c_void, _dark_mode: bool) ->
     }
 
     Ok(DwmBackdropStatus::NativeTransientAcrylic)
+}
+
+
+// ============================================================================
+// PHONE-ONLY MODE FRAMELESS WINDOW HELPERS (DRAG, ROUNDED CORNERS, ASPECT FIT)
+// ============================================================================
+
+/// Returns true if the given Win32 HWND is currently maximized (`IsZoomed`).
+pub fn is_window_maximized(hwnd: isize) -> bool {
+    #[cfg(windows)]
+    {
+        if hwnd == 0 {
+            return false;
+        }
+        unsafe { IsZoomed(hwnd as *mut c_void) != 0 }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = hwnd;
+        false
+    }
+}
+
+/// Restores the window (`SW_RESTORE`) if it is currently maximized. Returns true if restored.
+pub fn restore_window_if_maximized(hwnd: isize) -> bool {
+    #[cfg(windows)]
+    {
+        if hwnd == 0 {
+            return false;
+        }
+        unsafe {
+            if IsZoomed(hwnd as *mut c_void) != 0 {
+                let _ = ShowWindow(hwnd as *mut c_void, 9); // SW_RESTORE
+                return true;
+            }
+        }
+        false
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = hwnd;
+        false
+    }
+}
+
+/// Maximizes the window (`SW_MAXIMIZE`).
+pub fn maximize_window(hwnd: isize) {
+    #[cfg(windows)]
+    {
+        if hwnd != 0 {
+            unsafe {
+                let _ = ShowWindow(hwnd as *mut c_void, 3); // SW_MAXIMIZE
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = hwnd;
+    }
+}
+
+/// Initiates a native Win32 caption drag (`ReleaseCapture` + `WM_NCLBUTTONDOWN(HTCAPTION)`).
+pub fn start_native_window_drag(hwnd: isize) {
+    #[cfg(windows)]
+    {
+        if hwnd == 0 {
+            return;
+        }
+        const WM_NCLBUTTONDOWN: u32 = 0x00A1;
+        const HTCAPTION: usize = 2;
+        unsafe {
+            let _ = ReleaseCapture();
+            let _ = SendMessageW(hwnd as *mut c_void, WM_NCLBUTTONDOWN, HTCAPTION, 0);
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = hwnd;
+    }
+}
+
+/// Explicitly preserves Windows 11 native rounded corners (`DWMWA_WINDOW_CORNER_PREFERENCE = DWMWCP_ROUND`).
+pub fn apply_win11_rounded_corners(hwnd: isize) {
+    #[cfg(windows)]
+    {
+        if hwnd == 0 {
+            return;
+        }
+        unsafe {
+            let dwm_name: Vec<u16> = "dwmapi.dll\0".encode_utf16().collect();
+            let dwm_module = LoadLibraryW(dwm_name.as_ptr());
+            if !dwm_module.is_null() {
+                let set_attr_proc = GetProcAddress(dwm_module, b"DwmSetWindowAttribute\0".as_ptr() as *const i8);
+                if !set_attr_proc.is_null() {
+                    let set_attr_fn: DwmSetWindowAttributeFn = std::mem::transmute(set_attr_proc);
+                    let round_val: u32 = DWMWCP_ROUND;
+                    let _ = set_attr_fn(
+                        hwnd as *mut c_void,
+                        DWMWA_WINDOW_CORNER_PREFERENCE,
+                        &round_val as *const u32 as *const c_void,
+                        std::mem::size_of::<u32>() as u32,
+                    );
+                }
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = hwnd;
+    }
+}
+
+/// Returns true if either Alt (`VK_MENU`) key is currently pressed.
+pub fn is_alt_key_down() -> bool {
+    #[cfg(windows)]
+    {
+        const VK_MENU: i32 = 0x12;
+        unsafe { (GetAsyncKeyState(VK_MENU) as u16 & 0x8000) != 0 }
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+/// Computes a tight bezel-free Phone-Only window rect matching `aspect_w_over_h`
+/// using the current window height, clamped to the monitor work area and centered on the previous window.
+#[allow(clippy::too_many_arguments)]
+pub fn compute_phone_only_window_rect(
+    cur_left: i32,
+    cur_top: i32,
+    cur_w: i32,
+    cur_h: i32,
+    work_left: i32,
+    work_top: i32,
+    work_w: i32,
+    work_h: i32,
+    aspect_w_over_h: f64,
+) -> (i32, i32, u32, u32) {
+    let aspect = if aspect_w_over_h.is_finite() && aspect_w_over_h > 0.1 {
+        aspect_w_over_h.clamp(0.2, 5.0)
+    } else {
+        1202.0 / 2598.0
+    };
+    let max_w = work_w.max(240);
+    let max_h = work_h.max(240);
+    let mut target_h = cur_h.clamp(240, max_h);
+    let mut target_w = ((target_h as f64) * aspect).round() as i32;
+    if target_w > max_w {
+        target_w = max_w;
+        target_h = ((target_w as f64) / aspect).round() as i32;
+    }
+    target_w = target_w.clamp(180, max_w);
+    target_h = target_h.clamp(180, max_h);
+
+    let center_x = cur_left + cur_w / 2;
+    let center_y = cur_top + cur_h / 2;
+    let max_x = work_left + (max_w - target_w).max(0);
+    let max_y = work_top + (max_h - target_h).max(0);
+    let x = (center_x - target_w / 2).clamp(work_left, max_x);
+    let y = (center_y - target_h / 2).clamp(work_top, max_y);
+    (x, y, target_w as u32, target_h as u32)
 }
 
 // ============================================================================

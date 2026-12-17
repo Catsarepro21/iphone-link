@@ -1,0 +1,48 @@
+name: Build Windows Release
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install stable Rust (x86_64-pc-windows-msvc)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust-v4 -> target
+
+      - name: Cargo check
+        run: cargo check --manifest-path rust-v4/Cargo.toml
+
+      - name: Cargo build release
+        run: cargo build --release --manifest-path rust-v4/Cargo.toml
+
+      - name: Prepare iPhone Link.exe artifact
+        shell: pwsh
+        run: |
+          $src = "rust-v4/target/release/iphone-link-v4.exe"
+          $dst = "rust-v4/target/release/iPhone Link.exe"
+          if (-not (Test-Path $src)) {
+            throw "Expected release binary not found at $src"
+          }
+          Copy-Item -Path $src -Destination $dst -Force
+          Get-Item $dst | Select-Object Name, Length, LastWriteTime
+
+      - name: Upload iPhone Link.exe artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: iPhone-Link-Windows-x64
+          path: rust-v4/target/release/iPhone Link.exe
+          if-no-files-found: error
