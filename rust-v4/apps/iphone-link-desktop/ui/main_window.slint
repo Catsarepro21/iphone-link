@@ -483,6 +483,7 @@ export component MainWindow inherits Window {
     in-out property <length> drawer-animated-w: 0px;
     in-out property <bool> is-landscape: false;
     in-out property <bool> is-fullscreen: false;
+    in-out property <bool> phone_only_mode: false;
     in-out property <int> rotation-deg: 0;
     in-out property <length> drawer-viewport-y: 0px;
 
@@ -678,6 +679,9 @@ export component MainWindow inherits Window {
     // Preserved & expanded callbacks wired to src/native_ui.rs
     callback minimize-window();
     callback toggle-fullscreen();
+    callback toggle_phone_only_mode();
+    callback start_window_drag();
+    callback phone_only_pill_hover_changed(bool);
     callback close-window();
     callback hide-to-tray();
     callback toggle-drawer();
@@ -798,7 +802,9 @@ export component MainWindow inherits Window {
             // TOP BAR (38px — Non-overlapping icons, isolated drag spacer, zero emoji)
             // =========================================================================
             top-bar := Rectangle {
-                height: 38px;
+                height: root.phone_only_mode ? 0px : 38px;
+                visible: !root.phone_only_mode;
+                clip: true;
                 background: root.surface-chrome;
                 animate background { duration: 180ms; easing: ease-in-out; }
 
@@ -1035,6 +1041,16 @@ export component MainWindow inherits Window {
                             y: (parent.height - self.height) / 2;
                             btn-size: bsize;
                             icon-px: bicon;
+                            icon-name: "smartphone";
+                            active: root.phone_only_mode;
+                            dark-mode: root.dark-mode;
+                            clicked => { root.toggle_phone_only_mode(); }
+                        }
+
+                        TopIconBtn {
+                            y: (parent.height - self.height) / 2;
+                            btn-size: bsize;
+                            icon-px: bicon;
                             icon-name: root.is-fullscreen ? "fullscreen-exit" : "fullscreen";
                             active: root.is-fullscreen;
                             dark-mode: root.dark-mode;
@@ -1083,7 +1099,7 @@ export component MainWindow inherits Window {
                         background: transparent;
 
                         property <length> hole-rel-x: clamp(root.video-hole-x, 0px, self.width);
-                        property <length> hole-rel-y: clamp(root.video-hole-y - 38px, 0px, self.height);
+                        property <length> hole-rel-y: clamp(root.video-hole-y - (root.phone_only_mode ? 0px : 38px), 0px, self.height);
                         property <length> hole-rel-w: min(root.video-hole-w, max(0px, self.width - self.hole-rel-x));
                         property <length> hole-rel-h: min(root.video-hole-h, max(0px, self.height - self.hole-rel-y));
                         property <bool> fs-portrait: root.is-fullscreen && !root.is-landscape;
@@ -1099,7 +1115,7 @@ export component MainWindow inherits Window {
                             : (stage-slot.use-hole-box ? stage-slot.hole-rel-y : 0px);
                         property <float> wings-op: root.video-layer-active ? 1.0
                             : (stage-slot.fs-portrait ? max(root.eff-sequoia-op, root.reveal-blur-visible ? root.reveal-blur-opacity : 0.0) : 0.0);
-                        property <bool> wings-active: !root.anti-blank-visible && stage-slot.wings-op > 0.005;
+                        property <bool> wings-active: !root.phone_only_mode && !root.anti-blank-visible && stage-slot.wings-op > 0.005;
 
                         // FULLSCREEN / LETTERBOX BLUR WINGS AROUND TRANSPARENT LAYER-0 VIDEO HOLE & SEQUOIA BOX
                         if stage-slot.wings-active && stage-slot.seq-x > 0px : Rectangle {
@@ -1120,7 +1136,7 @@ export component MainWindow inherits Window {
                             background: root.glass-shell;
                             animate background { duration: 180ms; easing: ease-in-out; }
                         }
-                        if root.video-layer-active && stage-slot.hole-rel-y > 0px : Rectangle {
+                        if !root.phone_only_mode && root.video-layer-active && stage-slot.hole-rel-y > 0px : Rectangle {
                             x: stage-slot.hole-rel-x;
                             y: 0px;
                             width: stage-slot.hole-rel-w;
@@ -1128,7 +1144,7 @@ export component MainWindow inherits Window {
                             background: root.glass-shell;
                             animate background { duration: 180ms; easing: ease-in-out; }
                         }
-                        if root.video-layer-active && (stage-slot.height - stage-slot.hole-rel-y - stage-slot.hole-rel-h) > 0px : Rectangle {
+                        if !root.phone_only_mode && root.video-layer-active && (stage-slot.height - stage-slot.hole-rel-y - stage-slot.hole-rel-h) > 0px : Rectangle {
                             x: stage-slot.hole-rel-x;
                             y: stage-slot.hole-rel-y + stage-slot.hole-rel-h;
                             width: stage-slot.hole-rel-w;
@@ -1843,7 +1859,9 @@ export component MainWindow inherits Window {
 
                     // BOTTOM QUICK NAV BAR (44px — < Swipe | • Home | □ Recent | Swipe >)
                     quick-nav := Rectangle {
-                        height: 44px;
+                        height: root.phone_only_mode ? 0px : 44px;
+                        visible: !root.phone_only_mode;
+                        clip: true;
                         background: root.surface-chrome;
                         animate background { duration: 180ms; easing: ease-in-out; }
 
@@ -2009,9 +2027,9 @@ export component MainWindow inherits Window {
                 // RIGHT SIDE DRAWER (360px — Zero-Tear Atomic Windowed + 60Hz Fullscreen Glide)
                 // =====================================================================
                 drawer-panel := Rectangle {
-                    width: root.drawer-animated-w;
+                    width: root.phone_only_mode ? 0px : root.drawer-animated-w;
                     clip: true;
-                    visible: self.width > 1px;
+                    visible: !root.phone_only_mode && self.width > 1px;
                     background: root.surface-chrome;
                     animate background { duration: 180ms; easing: ease-in-out; }
 
@@ -4446,6 +4464,136 @@ export component MainWindow inherits Window {
                                 border-radius: 1.5px;
                                 background: root.dark-mode ? #FFFFFF44 : #0F172A38;
                             }
+                        }
+                    }
+                }
+            }
+        }
+
+        // =========================================================================
+        // PHONE-ONLY MODE: MINIMAL HOVER-REVEAL TOP OVERLAY PILL (Top-Center 24px)
+        // =========================================================================
+        if root.phone_only_mode : Rectangle {
+            property <bool> pill-revealed: phone-only-hover-ta.has-hover
+                || phone-only-drag-ta.has-hover
+                || phone-only-exit-ta.has-hover
+                || phone-only-close-ta.has-hover;
+
+            changed pill-revealed => {
+                root.phone_only_pill_hover_changed(self.pill-revealed);
+            }
+
+            width: min(176px, max(124px, parent.width - 20px));
+            height: self.pill-revealed ? 40px : 24px;
+            x: (parent.width - self.width) / 2;
+            y: 0px;
+            background: transparent;
+
+            phone-only-hover-ta := TouchArea {
+                width: 100%;
+                height: 100%;
+            }
+
+            Rectangle {
+                x: (parent.width - self.width) / 2;
+                y: parent.pill-revealed ? 6px : -32px;
+                width: 148px;
+                height: 28px;
+                border-radius: 14px;
+                border-width: 1px;
+                border-color: #FFFFFF2E;
+                background: #0F172AD9;
+                opacity: parent.pill-revealed ? 1.0 : 0.0;
+                visible: parent.pill-revealed;
+                animate opacity { duration: 130ms; easing: ease-out; }
+                animate y { duration: 150ms; easing: cubic-bezier(0.16, 1.0, 0.3, 1.0); }
+
+                HorizontalLayout {
+                    padding-left: 8px;
+                    padding-right: 5px;
+                    spacing: 4px;
+                    alignment: space-between;
+
+                    // Drag handle
+                    Rectangle {
+                        width: 44px;
+                        height: 20px;
+                        y: (parent.height - self.height) / 2;
+                        border-radius: 10px;
+                        background: phone-only-drag-ta.has-hover ? #FFFFFF1F : transparent;
+
+                        Rectangle {
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                            width: 24px;
+                            height: 4px;
+                            border-radius: 2px;
+                            background: phone-only-drag-ta.has-hover ? #FFFFFFCC : #FFFFFF80;
+                        }
+
+                        phone-only-drag-ta := TouchArea {
+                            mouse-cursor: grab;
+                            pointer-event(ev) => {
+                                if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) {
+                                    root.start_window_drag();
+                                }
+                            }
+                        }
+                    }
+
+                    // Tiny Exit Phone-Only (Alt+P) button
+                    Rectangle {
+                        width: 60px;
+                        height: 20px;
+                        y: (parent.height - self.height) / 2;
+                        border-radius: 10px;
+                        background: phone-only-exit-ta.has-hover ? #FFFFFF29 : #FFFFFF12;
+
+                        HorizontalLayout {
+                            alignment: center;
+                            spacing: 3px;
+                            padding-left: 4px;
+                            padding-right: 4px;
+                            FluentIcon {
+                                y: (parent.height - self.height) / 2;
+                                name: "smartphone";
+                                icon-size: 10px;
+                                icon-color: #E2E8F0;
+                            }
+                            Text {
+                                text: "Alt+P";
+                                color: #F8FAFC;
+                                font-size: 9.5px;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        phone-only-exit-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.toggle_phone_only_mode(); }
+                        }
+                    }
+
+                    // Tiny Close button
+                    Rectangle {
+                        width: 20px;
+                        height: 20px;
+                        y: (parent.height - self.height) / 2;
+                        border-radius: 10px;
+                        background: phone-only-close-ta.has-hover ? #EF4444D9 : transparent;
+
+                        FluentIcon {
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                            name: "close";
+                            icon-size: 10px;
+                            icon-color: #F8FAFC;
+                        }
+
+                        phone-only-close-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.close-window(); }
                         }
                     }
                 }

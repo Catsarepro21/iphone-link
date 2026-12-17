@@ -638,19 +638,25 @@ pub fn compute_native_window_target_logical_size(drawer_open: bool, is_landscape
 /// - `y + height <= ((logical_win_h - 44.0) * scale).round() as i32` (never overlaps the 44px Quick Nav Bar)
 /// - When `drawer_open == true`, `x + width <= ((logical_win_w - 360.0) * scale).round() as i32`
 ///   (never overlaps the 360px Right Side Drawer)
-pub fn compute_native_stage_physical_rect(
+pub fn compute_native_stage_physical_rect_with_phone_only(
     logical_win_w: f32,
     logical_win_h: f32,
     scale_factor: f32,
     drawer_open: bool,
     _is_fullscreen: bool,
     _is_landscape: bool,
+    phone_only_mode: bool,
 ) -> (i32, i32, u32, u32) {
     let scale = if scale_factor.is_finite() && scale_factor > 0.25 {
         scale_factor
     } else {
         1.0
     };
+    if phone_only_mode {
+        let phys_w = (logical_win_w.max(16.0) * scale).round().max(16.0) as u32;
+        let phys_h = (logical_win_h.max(16.0) * scale).round().max(16.0) as u32;
+        return (0, 0, phys_w, phys_h);
+    }
     let stage_logical_w = if drawer_open {
         (logical_win_w - NATIVE_DRAWER_WIDTH).max(16.0)
     } else {
@@ -662,6 +668,25 @@ pub fn compute_native_stage_physical_rect(
     let phys_w = (stage_logical_w * scale).round().max(16.0) as u32;
     let phys_h = (bottom_px - top_px).max(16) as u32;
     (0, top_px, phys_w, phys_h)
+}
+
+pub fn compute_native_stage_physical_rect(
+    logical_win_w: f32,
+    logical_win_h: f32,
+    scale_factor: f32,
+    drawer_open: bool,
+    is_fullscreen: bool,
+    is_landscape: bool,
+) -> (i32, i32, u32, u32) {
+    compute_native_stage_physical_rect_with_phone_only(
+        logical_win_w,
+        logical_win_h,
+        scale_factor,
+        drawer_open,
+        is_fullscreen,
+        is_landscape,
+        false,
+    )
 }
 
 /// Single Source of Truth rectangle shared identically by:
@@ -834,6 +859,7 @@ pub fn clamp_video_rect_to_stage(rect: ActiveVideoPhysicalRect) -> ActiveVideoPh
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn compute_active_video_physical_rect_with_drawer_w_and_mode(
     client_w: u32,
     client_h: u32,
@@ -847,6 +873,37 @@ pub fn compute_active_video_physical_rect_with_drawer_w_and_mode(
     fit_mode: FitMode,
     is_airplay_mode: bool,
 ) -> ActiveVideoPhysicalRect {
+    compute_active_video_physical_rect_with_chrome(
+        client_w,
+        client_h,
+        scale_factor,
+        drawer_w_logical,
+        is_fullscreen,
+        is_landscape,
+        video_src_w,
+        video_src_h,
+        rotation_deg,
+        fit_mode,
+        is_airplay_mode,
+        false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn compute_active_video_physical_rect_with_chrome(
+    client_w: u32,
+    client_h: u32,
+    scale_factor: f32,
+    drawer_w_logical: f32,
+    is_fullscreen: bool,
+    is_landscape: bool,
+    video_src_w: u32,
+    video_src_h: u32,
+    rotation_deg: u16,
+    fit_mode: FitMode,
+    is_airplay_mode: bool,
+    phone_only_mode: bool,
+) -> ActiveVideoPhysicalRect {
     let scale = if scale_factor.is_finite() && scale_factor > 0.25 {
         scale_factor
     } else {
@@ -857,17 +914,22 @@ pub fn compute_active_video_physical_rect_with_drawer_w_and_mode(
     let _logical_w = (cw as f32) / scale;
     let logical_h = (ch as f32) / scale;
 
-    let stage_y = (NATIVE_TOP_BAR_HEIGHT * scale).round() as i32;
-    let nav_top_logical = (logical_h - NATIVE_QUICK_NAV_HEIGHT).max(NATIVE_TOP_BAR_HEIGHT + 16.0);
-    let stage_bottom = ((nav_top_logical * scale).round() as i32).min(ch as i32);
-    let stage_h = (stage_bottom - stage_y).max(16) as u32;
-    let dw = drawer_w_logical.clamp(0.0, NATIVE_DRAWER_WIDTH);
-    let drawer_px = if dw <= 0.001 {
-        0u32
+    let (stage_y, stage_h, stage_w) = if phone_only_mode {
+        (0i32, ch.max(16), cw.max(16))
     } else {
-        (dw * scale).round() as u32
+        let sy = (NATIVE_TOP_BAR_HEIGHT * scale).round() as i32;
+        let nav_top_logical = (logical_h - NATIVE_QUICK_NAV_HEIGHT).max(NATIVE_TOP_BAR_HEIGHT + 16.0);
+        let stage_bottom = ((nav_top_logical * scale).round() as i32).min(ch as i32);
+        let sh = (stage_bottom - sy).max(16) as u32;
+        let dw = drawer_w_logical.clamp(0.0, NATIVE_DRAWER_WIDTH);
+        let drawer_px = if dw <= 0.001 {
+            0u32
+        } else {
+            (dw * scale).round() as u32
+        };
+        let sw = cw.saturating_sub(drawer_px).clamp(16, cw);
+        (sy, sh, sw)
     };
-    let stage_w = cw.saturating_sub(drawer_px).clamp(16, cw);
 
     // Base phone aspect ratio (post-trim HEVC 1202x2598 when decoder hasn't reported yet)
     let (raw_w, raw_h) = if video_src_w > 0 && video_src_h > 0 {
@@ -900,12 +962,13 @@ pub fn compute_active_video_physical_rect_with_drawer_w_and_mode(
     let airplay_landscape_autofit_fill =
         is_airplay_mode && !is_fullscreen && is_landscape && !orientation_mismatched && fit_mode == FitMode::AutoFit;
 
-    let fill_stage = !is_fullscreen
-        && !orientation_mismatched
-        && (fit_mode == FitMode::EdgeToEdge
-            || airplay_portrait_autofit_fill
-            || airplay_landscape_autofit_fill
-            || ((target_aspect - stage_aspect).abs() / stage_aspect) < 0.04);
+    let fill_stage = (phone_only_mode && !orientation_mismatched)
+        || (!is_fullscreen
+            && !orientation_mismatched
+            && (fit_mode == FitMode::EdgeToEdge
+                || airplay_portrait_autofit_fill
+                || airplay_landscape_autofit_fill
+                || ((target_aspect - stage_aspect).abs() / stage_aspect) < 0.04));
 
     let (vx, vy, vw, vh) = if is_fullscreen && !is_landscape {
         // Tahap 276 (Pilar 3): Portrait Full Screen ALWAYS fills full stage height cleanly (with
@@ -960,6 +1023,45 @@ pub fn compute_active_video_physical_rect_with_drawer_w_and_mode(
 /// Computes physical video rect and detects when layout drifted from `prev_rect`
 /// (recording `fullscreenLandscapeResyncs` in AirPlay Flight Recorder when snapping Full Screen Landscape).
 #[allow(clippy::too_many_arguments)]
+pub fn compute_fullscreen_landscape_resync_rect_with_phone_only(
+    prev_rect: Option<ActiveVideoPhysicalRect>,
+    client_w: u32,
+    client_h: u32,
+    scale_factor: f32,
+    drawer_open: bool,
+    is_fullscreen: bool,
+    is_landscape: bool,
+    video_src_w: u32,
+    video_src_h: u32,
+    rotation_deg: u16,
+    fit_mode: FitMode,
+    is_airplay_mode: bool,
+    phone_only_mode: bool,
+) -> (ActiveVideoPhysicalRect, bool) {
+    let rect = clamp_video_rect_to_stage(compute_active_video_physical_rect_with_chrome(
+        client_w,
+        client_h,
+        scale_factor,
+        if drawer_open && !phone_only_mode { NATIVE_DRAWER_WIDTH } else { 0.0 },
+        is_fullscreen && !phone_only_mode,
+        is_landscape,
+        video_src_w,
+        video_src_h,
+        rotation_deg,
+        fit_mode,
+        is_airplay_mode,
+        phone_only_mode,
+    ));
+    let changed = prev_rect
+        .map(|p| (p.x, p.y, p.width, p.height) != (rect.x, rect.y, rect.width, rect.height))
+        .unwrap_or(true);
+    if changed && is_fullscreen && is_landscape && !phone_only_mode {
+        airplay::inc_trace_fullscreen_landscape_resyncs();
+    }
+    (rect, changed)
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn compute_fullscreen_landscape_resync_rect(
     prev_rect: Option<ActiveVideoPhysicalRect>,
     client_w: u32,
@@ -974,11 +1076,12 @@ pub fn compute_fullscreen_landscape_resync_rect(
     fit_mode: FitMode,
     is_airplay_mode: bool,
 ) -> (ActiveVideoPhysicalRect, bool) {
-    let rect = clamp_video_rect_to_stage(compute_active_video_physical_rect_with_drawer_w_and_mode(
+    compute_fullscreen_landscape_resync_rect_with_phone_only(
+        prev_rect,
         client_w,
         client_h,
         scale_factor,
-        if drawer_open { NATIVE_DRAWER_WIDTH } else { 0.0 },
+        drawer_open,
         is_fullscreen,
         is_landscape,
         video_src_w,
@@ -986,14 +1089,8 @@ pub fn compute_fullscreen_landscape_resync_rect(
         rotation_deg,
         fit_mode,
         is_airplay_mode,
-    ));
-    let changed = prev_rect
-        .map(|p| (p.x, p.y, p.width, p.height) != (rect.x, rect.y, rect.width, rect.height))
-        .unwrap_or(true);
-    if changed && is_fullscreen && is_landscape {
-        airplay::inc_trace_fullscreen_landscape_resyncs();
-    }
-    (rect, changed)
+        false,
+    )
 }
 
 /// Computes `ActiveVideoPhysicalRect` with continuous `drawer_w_logical` (`0.0..=360.0`)
@@ -3696,6 +3793,8 @@ fn apply_localsend_event_to_ui(
 #[allow(dead_code)]
 struct ParentSubclassState {
     is_fullscreen: AtomicBool,
+    phone_only_mode: AtomicBool,
+    phone_only_pill_hovered: AtomicBool,
     is_streaming_or_starting: AtomicBool,
     pin_editing: AtomicBool,
     localsend_pin_editing: AtomicBool,
@@ -3742,6 +3841,9 @@ unsafe extern "system" fn parent_hwnd_subclass_proc(
             }
             let (cw, _) = query_client_size(hwnd);
             let scale = query_hwnd_scale(hwnd);
+            if st.phone_only_mode.load(Ordering::Relaxed) {
+                return def_proc(hwnd, msg, wparam, lparam);
+            }
             let hit = compute_top_bar_nchittest(
                 pt.x,
                 pt.y,
@@ -5246,13 +5348,15 @@ fn sync_child_hwnd_bounds(
     let drawer_open = ui.get_drawer_open();
     let is_fullscreen = ui.get_is_fullscreen();
     let is_landscape = ui.get_is_landscape();
-    let (x, y, w, h) = compute_native_stage_physical_rect(
+    let phone_only = ui.get_phone_only_mode();
+    let (x, y, w, h) = compute_native_stage_physical_rect_with_phone_only(
         logical_w,
         logical_h,
         scale,
         drawer_open,
         is_fullscreen,
         is_landscape,
+        phone_only,
     );
     let phase = ui.get_phase().to_string();
     let stage = ui.get_stage().to_string();
@@ -5282,8 +5386,9 @@ fn sync_dcomp_video_layout(
     let fit_mode = fit_mode_to_enum(&ui.get_fit_mode().to_string());
     let tel = pipeline.telemetry();
 
+    let phone_only = ui.get_phone_only_mode();
     let prev_rect = active_rect_shared.lock().ok().map(|g| *g);
-    let (rect, rect_changed) = compute_fullscreen_landscape_resync_rect(
+    let (rect, rect_changed) = compute_fullscreen_landscape_resync_rect_with_phone_only(
         prev_rect,
         cw,
         ch,
@@ -5296,6 +5401,7 @@ fn sync_dcomp_video_layout(
         rot_deg,
         fit_mode,
         mirror::is_airplay_active(),
+        phone_only,
     );
     airplay::set_trace_last_active_video_rect(
         rect.x,
@@ -6030,6 +6136,8 @@ pub fn run_native_ui(
     });
     let subclass_state = Arc::new(ParentSubclassState {
         is_fullscreen: AtomicBool::new(false),
+        phone_only_mode: AtomicBool::new(false),
+        phone_only_pill_hovered: AtomicBool::new(false),
         is_streaming_or_starting: AtomicBool::new(false),
         pin_editing: AtomicBool::new(false),
         localsend_pin_editing: AtomicBool::new(false),
@@ -6323,6 +6431,9 @@ pub fn run_native_ui(
         on_nchittest: {
             let sub_c = subclass_state.clone();
             Box::new(move |cx, cy, cw, _ch, scale| {
+                if sub_c.phone_only_mode.load(Ordering::Relaxed) {
+                    return 1; // HTCLIENT: keep top status bar clickable in Phone-Only Mode
+                }
                 compute_top_bar_nchittest(
                     cx,
                     cy,
@@ -6343,9 +6454,22 @@ pub fn run_native_ui(
             let cap_c = pointer_captured_hook.clone();
             let router_c = input_router.clone();
             let ls_pin_p = ls_pin_editing.clone();
+            let hwnd_p = parent_hwnd_cell.clone();
             Box::new(move |msg, cx, cy| {
                 let is_up = msg == 0x0202; // WM_LBUTTONUP
                 let was_captured = cap_c.load(Ordering::Relaxed);
+                if msg == 0x0201 && sub_c.phone_only_mode.load(Ordering::Relaxed) {
+                    if crate::window_dwm::is_alt_key_down() {
+                        let h = hwnd_p.get();
+                        if h != 0 {
+                            crate::window_dwm::start_native_window_drag(h);
+                            return true;
+                        }
+                    }
+                    if sub_c.phone_only_pill_hovered.load(Ordering::Relaxed) {
+                        return false;
+                    }
+                }
                 let rect = rect_c.lock().map(|g| *g).unwrap_or_default();
                 if ls_pin_p.load(Ordering::Relaxed)
                     || sub_c.pin_editing.load(Ordering::Relaxed)
@@ -6557,11 +6681,12 @@ pub fn run_native_ui(
             Box::new(move |cw, ch, scale| {
                 let Some(u) = ui_r_w.upgrade() else { return };
                 let _ = refresh_crisp_brand_logos_for_scale(&u, scale, &logo_scale_r);
-                let is_fs = u.get_is_fullscreen();
+                let is_po = u.get_phone_only_mode();
+                let is_fs = u.get_is_fullscreen() && !is_po;
                 let is_land = u.get_is_landscape();
                 let rot_deg = u.get_rotation_deg().clamp(0, 359) as u16;
                 let fit_mode = fit_mode_to_enum(&u.get_fit_mode().to_string());
-                let drawer_w_log = if u.get_drawer_open() {
+                let drawer_w_log = if u.get_drawer_open() && !is_po {
                     let dw = u.get_drawer_animated_w();
                     if dw > 1.0 { dw } else { NATIVE_DRAWER_WIDTH }
                 } else {
@@ -6570,7 +6695,7 @@ pub fn run_native_ui(
                 let (vid_w, vid_h) = dims_c.lock().map(|g| *g).unwrap_or((0, 0));
                 let prev_rect = rect_c.lock().ok().map(|g| *g);
                 let rect = clamp_video_rect_to_stage(
-                    compute_active_video_physical_rect_with_drawer_w_and_mode(
+                    compute_active_video_physical_rect_with_chrome(
                         cw,
                         ch,
                         scale,
@@ -6582,6 +6707,7 @@ pub fn run_native_ui(
                         rot_deg,
                         fit_mode,
                         mirror::is_airplay_active(),
+                        is_po,
                     ),
                 );
                 let rect_changed = prev_rect
@@ -7146,6 +7272,11 @@ pub fn run_native_ui(
 
             let hwnd = hwnd_cell.get();
             let next_fs = !u.get_is_fullscreen();
+            if next_fs && u.get_phone_only_mode() {
+                u.set_phone_only_mode(false);
+                sub_st.phone_only_mode.store(false, Ordering::SeqCst);
+                sub_st.phone_only_pill_hovered.store(false, Ordering::SeqCst);
+            }
             u.set_is_fullscreen(next_fs);
             sub_st.is_fullscreen.store(next_fs, Ordering::SeqCst);
             if hwnd != 0 {
@@ -7250,6 +7381,257 @@ pub fn run_native_ui(
                 }
             });
             record_ui_action("toggle_fullscreen", &format!("isFullscreen={next_fs}"), Some(&u));
+        });
+    }
+
+    // Phone-Only Mode: frameless, zero-chrome, aspect-locked window toggle + drag + pill hover
+    let saved_phone_only_state: Rc<RefCell<Option<(WinRect, bool, bool)>>> = Rc::new(RefCell::new(None));
+    let po_resync_timer = Rc::new(Timer::default());
+    {
+        let hwnd_cell = parent_hwnd_cell.clone();
+        ui.on_start_window_drag(move || {
+            let hwnd = hwnd_cell.get();
+            if hwnd != 0 {
+                crate::window_dwm::start_native_window_drag(hwnd);
+            }
+        });
+    }
+    {
+        let sub_st = subclass_state.clone();
+        ui.on_phone_only_pill_hover_changed(move |hovered| {
+            sub_st.phone_only_pill_hovered.store(hovered, Ordering::SeqCst);
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let hwnd_cell = parent_hwnd_cell.clone();
+        let pipe_rc = pipeline.clone();
+        let sub_st = subclass_state.clone();
+        let saved_po = saved_phone_only_state.clone();
+        let saved_fs_rc = saved_normal_rect.clone();
+        let rect_sh = active_rect_shared.clone();
+        let dims_sh = live_video_dims.clone();
+        let d_anim_t = drawer_anim_timer.clone();
+        let d_anim_s = drawer_anim_state.clone();
+        let po_resync_t = po_resync_timer.clone();
+        ui.on_toggle_phone_only_mode(move || {
+            let Some(u) = ui_weak.upgrade() else { return };
+            d_anim_t.stop();
+            *d_anim_s.borrow_mut() = None;
+
+            let hwnd = hwnd_cell.get();
+            let next_po = !u.get_phone_only_mode();
+
+            if next_po {
+                let was_drawer_open = u.get_drawer_open();
+                let was_fullscreen = u.get_is_fullscreen();
+                let was_maximized = hwnd != 0 && crate::window_dwm::is_window_maximized(hwnd);
+
+                // Save previous normal window rect before restoring/resizing
+                if hwnd != 0 {
+                    let api = win32();
+                    let mut cur = WinRect::default();
+                    if let Some(get_rect) = api.get_window_rect {
+                        unsafe {
+                            let _ = get_rect(hwnd, &mut cur);
+                        }
+                    }
+                    let saved_rect = if was_fullscreen {
+                        saved_fs_rc.borrow().unwrap_or(cur)
+                    } else {
+                        cur
+                    };
+                    *saved_po.borrow_mut() = Some((saved_rect, was_maximized, was_drawer_open));
+                }
+
+                // Force drawer & fullscreen off cleanly
+                u.set_drawer_open(false);
+                u.set_drawer_animated_w(0.0);
+                u.set_drawer_slide_progress(0.0);
+                if was_fullscreen {
+                    u.set_is_fullscreen(false);
+                    sub_st.is_fullscreen.store(false, Ordering::SeqCst);
+                }
+
+                u.set_phone_only_mode(true);
+                sub_st.phone_only_mode.store(true, Ordering::SeqCst);
+                sub_st.phone_only_pill_hovered.store(false, Ordering::SeqCst);
+
+                if hwnd != 0 {
+                    if was_maximized {
+                        let _ = crate::window_dwm::restore_window_if_maximized(hwnd);
+                    }
+                    let api = win32();
+                    let mut cur = WinRect::default();
+                    if let Some(get_rect) = api.get_window_rect {
+                        unsafe {
+                            let _ = get_rect(hwnd, &mut cur);
+                        }
+                    }
+                    let wa = query_work_area(hwnd);
+                    let is_land = u.get_is_landscape();
+                    let rot_deg = u.get_rotation_deg().clamp(0, 359) as u16;
+                    let (vid_w, vid_h) = dims_sh.lock().map(|g| *g).unwrap_or((0, 0));
+                    let (raw_w, raw_h) = if vid_w > 0 && vid_h > 0 {
+                        (vid_w as f64, vid_h as f64)
+                    } else if u.get_device_profile().as_str() == "ipad" {
+                        (1668.0, 2388.0)
+                    } else {
+                        (1202.0, 2598.0)
+                    };
+                    let swapped = rot_deg % 180 == 90 || (vid_w == 0 && is_land);
+                    let (eff_w, eff_h) = if mirror::is_airplay_active() && vid_w > 0 && vid_h > 0 {
+                        if is_land {
+                            (raw_w.max(raw_h), raw_w.min(raw_h))
+                        } else {
+                            (raw_w.min(raw_h), raw_w.max(raw_h))
+                        }
+                    } else if swapped {
+                        (raw_h, raw_w)
+                    } else {
+                        (raw_w, raw_h)
+                    };
+                    let aspect = (eff_w / eff_h.max(1.0)).max(0.2);
+
+                    let (tx, ty, tw, th) = crate::window_dwm::compute_phone_only_window_rect(
+                        cur.left,
+                        cur.top,
+                        cur.width(),
+                        cur.height(),
+                        wa.left,
+                        wa.top,
+                        wa.width(),
+                        wa.height(),
+                        aspect,
+                    );
+
+                    apply_dcomp_win11_thin_acrylic(hwnd, u.get_dark_mode(), false);
+                    crate::window_dwm::apply_win11_rounded_corners(hwnd);
+                    let _ = atomic_resize_host_window(hwnd, tx, ty, tw, th);
+                    crate::window_dwm::apply_win11_rounded_corners(hwnd);
+                    if let Some(pos_fn) = api.set_window_pos {
+                        unsafe {
+                            let _ = pos_fn(
+                                hwnd,
+                                0,
+                                0,
+                                0,
+                                0,
+                                0,
+                                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                            );
+                        }
+                    }
+                }
+            } else {
+                u.set_phone_only_mode(false);
+                sub_st.phone_only_mode.store(false, Ordering::SeqCst);
+                sub_st.phone_only_pill_hovered.store(false, Ordering::SeqCst);
+
+                let saved = saved_po.borrow_mut().take();
+                let (saved_rect_opt, was_maximized, was_drawer_open) = match saved {
+                    Some((r, max_st, dr_st)) => (Some(r), max_st, dr_st),
+                    None => (None, false, false),
+                };
+
+                if was_drawer_open {
+                    u.set_drawer_open(true);
+                    u.set_drawer_animated_w(NATIVE_DRAWER_WIDTH);
+                    u.set_drawer_slide_progress(1.0);
+                }
+
+                if hwnd != 0 {
+                    let wa = query_work_area(hwnd);
+                    let scale = query_hwnd_scale(hwnd);
+                    let (tx, ty, tw, th) = compute_fullscreen_exit_physical_rect(
+                        saved_rect_opt,
+                        wa,
+                        u.get_drawer_open(),
+                        u.get_is_landscape(),
+                        u.get_device_profile().as_str(),
+                        scale,
+                    );
+                    apply_dcomp_win11_thin_acrylic(hwnd, u.get_dark_mode(), false);
+                    let _ = atomic_resize_host_window(hwnd, tx, ty, tw.max(320) as u32, th.max(400) as u32);
+                    if was_maximized {
+                        crate::window_dwm::maximize_window(hwnd);
+                    }
+                    crate::window_dwm::apply_win11_rounded_corners(hwnd);
+                    let api = win32();
+                    if let Some(pos_fn) = api.set_window_pos {
+                        unsafe {
+                            let _ = pos_fn(
+                                hwnd,
+                                0,
+                                0,
+                                0,
+                                0,
+                                0,
+                                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                            );
+                        }
+                    }
+                }
+            }
+
+            // Explicitly resync DirectComposition viewport & touch coordinate mapping immediately
+            if let Some(ref p) = *pipe_rc.borrow() {
+                let rect = sync_dcomp_video_layout_with_dims(hwnd, &u, p, &rect_sh, &dims_sh, None);
+                if u.get_video_layer_active() {
+                    let _ = p.force_present_now();
+                    sync_active_dcomp_video_layer(p.swapchain_ptr(), rect.x as f32, rect.y as f32);
+                    commit_active_dcomp();
+                    airplay::inc_trace_dcomp_commits();
+                }
+                u.window().request_redraw();
+                flush_active_dcomp_ui_frame();
+            }
+
+            // Schedule fast confirmation resync ticks (15ms, 60ms, 150ms) so DComp & HID rects stay exact
+            let po_resync_started = Instant::now();
+            let po_stage = Rc::new(Cell::new(0u8));
+            let ui_w_po = ui_weak.clone();
+            let pipe_po = pipe_rc.clone();
+            let hwnd_po = hwnd_cell.clone();
+            let rect_po = rect_sh.clone();
+            let dims_po = dims_sh.clone();
+            let timer_po_c = po_resync_t.clone();
+            po_resync_t.stop();
+            po_resync_t.start(TimerMode::Repeated, Duration::from_millis(16), move || {
+                let elapsed_ms = po_resync_started.elapsed().as_millis() as u64;
+                let stage_now = po_stage.get();
+                let should_sync = match stage_now {
+                    0 => elapsed_ms >= 15,
+                    1 => elapsed_ms >= 60,
+                    2 => elapsed_ms >= 150,
+                    _ => false,
+                };
+                if should_sync {
+                    po_stage.set(stage_now.saturating_add(1));
+                    if let Some(u2) = ui_w_po.upgrade() {
+                        let h2 = hwnd_po.get();
+                        if h2 != 0 {
+                            if let Some(ref p2) = *pipe_po.borrow() {
+                                let prev_r = rect_po.lock().ok().map(|g| *g);
+                                let r2 = sync_dcomp_video_layout_with_dims(
+                                    h2, &u2, p2, &rect_po, &dims_po, None,
+                                );
+                                if prev_r.is_none_or(|pr| {
+                                    (pr.x, pr.y, pr.width, pr.height)
+                                        != (r2.x, r2.y, r2.width, r2.height)
+                                }) && u2.get_video_layer_active()
+                                {
+                                    let _ = p2.force_present_now();
+                                }
+                            }
+                        }
+                    }
+                }
+                if elapsed_ms >= 170 || po_stage.get() >= 3 {
+                    timer_po_c.stop();
+                }
+            });
+            record_ui_action("toggle_phone_only_mode", &format!("phoneOnlyMode={next_po}"), Some(&u));
         });
     }
 
@@ -10728,7 +11110,7 @@ pub fn run_native_ui(
                 let (expected_rect, rect_drifted) = {
                     let prev_r = rect_sh.lock().ok().map(|g| *g);
                     let (vw, vh) = dims_sh.lock().map(|g| *g).unwrap_or((0, 0));
-                    compute_fullscreen_landscape_resync_rect(
+                    compute_fullscreen_landscape_resync_rect_with_phone_only(
                         prev_r,
                         live_cw,
                         live_ch,
@@ -10741,6 +11123,7 @@ pub fn run_native_ui(
                         u.get_rotation_deg().clamp(0, 359) as u16,
                         fit_mode_to_enum(&u.get_fit_mode().to_string()),
                         mirror::is_airplay_active(),
+                        u.get_phone_only_mode(),
                     )
                 };
                 if rect_drifted && expected_rect.width >= 16 && expected_rect.height >= 16 {
@@ -10768,6 +11151,7 @@ pub fn run_native_ui(
                     GlobalShortcutAction::WakeUnlock => u.invoke_wake_unlock(),
                     GlobalShortcutAction::ToggleMute => u.invoke_toggle_audio_mute(),
                     GlobalShortcutAction::SwipeBack => u.invoke_nav_swipe_back(),
+                    GlobalShortcutAction::TogglePhoneOnlyMode => u.invoke_toggle_phone_only_mode(),
                     GlobalShortcutAction::IosCmd(cmd_name) => {
                         if !u.get_pin_editing()
                             && !u.get_localsend_pin_editing()

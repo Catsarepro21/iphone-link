@@ -103,6 +103,7 @@ pub enum GlobalShortcutAction {
     WakeUnlock,
     ToggleMute,
     SwipeBack,
+    TogglePhoneOnlyMode,
     IosCmd(&'static str),
 }
 
@@ -132,6 +133,7 @@ pub fn resolve_global_shortcut(vk: u16, ctrl: bool, alt: bool, _shift: bool) -> 
             0x4C => Some(GlobalShortcutAction::LockScreen),      // Alt+L
             0x55 => Some(GlobalShortcutAction::WakeUnlock),      // Alt+U
             0x4D => Some(GlobalShortcutAction::ToggleMute),      // Alt+M
+            0x50 => Some(GlobalShortcutAction::TogglePhoneOnlyMode), // Alt+P
             0x25 => Some(GlobalShortcutAction::SwipeBack),       // Alt+Left
             _ => None,
         };
