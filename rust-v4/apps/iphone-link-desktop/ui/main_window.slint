@@ -483,6 +483,12 @@ export component MainWindow inherits Window {
     in-out property <length> drawer-animated-w: 0px;
     in-out property <bool> is-landscape: false;
     in-out property <bool> is-fullscreen: false;
+    in-out property <bool> frameless-mode: false;
+    in-out property <bool> top-chrome-revealed: false;
+    in-out property <bool> bottom-chrome-revealed: false;
+    property <bool> frameless-hide-chrome: root.frameless-mode && (root.phase == "starting" || root.phase == "running");
+    property <bool> top-bar-visible-now: !root.frameless-hide-chrome || root.top-chrome-revealed;
+    property <bool> quick-nav-visible-now: !root.frameless-hide-chrome || root.bottom-chrome-revealed;
     in-out property <int> rotation-deg: 0;
     in-out property <length> drawer-viewport-y: 0px;
 
@@ -798,8 +804,12 @@ export component MainWindow inherits Window {
             // TOP BAR (38px — Non-overlapping icons, isolated drag spacer, zero emoji)
             // =========================================================================
             top-bar := Rectangle {
-                height: 38px;
+                height: root.top-bar-visible-now ? 38px : 0px;
+                clip: true;
+                opacity: root.top-bar-visible-now ? 1.0 : 0.0;
                 background: root.surface-chrome;
+                animate height { duration: 180ms; easing: ease-out; }
+                animate opacity { duration: 160ms; easing: ease-out; }
                 animate background { duration: 180ms; easing: ease-in-out; }
 
                 Rectangle {
@@ -1083,7 +1093,7 @@ export component MainWindow inherits Window {
                         background: transparent;
 
                         property <length> hole-rel-x: clamp(root.video-hole-x, 0px, self.width);
-                        property <length> hole-rel-y: clamp(root.video-hole-y - 38px, 0px, self.height);
+                        property <length> hole-rel-y: clamp(root.video-hole-y - (root.top-bar-visible-now ? 38px : 0px), 0px, self.height);
                         property <length> hole-rel-w: min(root.video-hole-w, max(0px, self.width - self.hole-rel-x));
                         property <length> hole-rel-h: min(root.video-hole-h, max(0px, self.height - self.hole-rel-y));
                         property <bool> fs-portrait: root.is-fullscreen && !root.is-landscape;
@@ -1843,8 +1853,12 @@ export component MainWindow inherits Window {
 
                     // BOTTOM QUICK NAV BAR (44px — < Swipe | • Home | □ Recent | Swipe >)
                     quick-nav := Rectangle {
-                        height: 44px;
+                        height: root.quick-nav-visible-now ? 44px : 0px;
+                        clip: true;
+                        opacity: root.quick-nav-visible-now ? 1.0 : 0.0;
                         background: root.surface-chrome;
+                        animate height { duration: 180ms; easing: ease-out; }
+                        animate opacity { duration: 160ms; easing: ease-out; }
                         animate background { duration: 180ms; easing: ease-in-out; }
 
                         Rectangle {

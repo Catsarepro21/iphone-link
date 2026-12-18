@@ -1,0 +1,63 @@
+name: Build Windows Installer
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust-v4 -> target
+
+      - name: Build iphone-link-v4 release binary
+        run: cargo build --release --manifest-path rust-v4/Cargo.toml --bin iphone-link-v4
+
+      - name: Stage standalone executable
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item "rust-v4/target/release/iphone-link-v4.exe" "dist/iPhone Link.exe" -Force
+
+      - name: Build Inno Setup installer
+        shell: pwsh
+        run: |
+          $iscc = Get-Command iscc -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source
+          if (-not $iscc) {
+            $candidate = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+            if (Test-Path $candidate) { $iscc = $candidate }
+          }
+          if (-not $iscc) {
+            choco install innosetup -y --no-progress
+            $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          }
+          & $iscc "/DSourceExe=..\rust-v4\target\release\iphone-link-v4.exe" "installer\iphone-link-setup.iss"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not (Test-Path "installer/dist/iPhone-Link-Setup.exe")) {
+            Write-Error "iPhone-Link-Setup.exe was not generated"
+            exit 1
+          }
+
+      - name: Upload iPhone-Link-Setup.exe artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: iPhone-Link-Setup
+          path: installer/dist/iPhone-Link-Setup.exe
+          if-no-files-found: error
+
+      - name: Upload standalone iPhone Link.exe artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: iPhone-Link-exe
+          path: dist/iPhone Link.exe
+          if-no-files-found: error

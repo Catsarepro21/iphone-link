@@ -1072,6 +1072,20 @@ pub fn ensure_legacy_webview2_loader_available_in(dir: &std::path::Path) -> Resu
     }
 }
 
+fn parse_auto_mirror_flag(args: &[String]) -> bool {
+    args.iter().any(|a| a == "--auto-mirror")
+        || std::env::var("IPHONE_LINK_AUTO_MIRROR")
+            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+            .unwrap_or(false)
+}
+
+fn parse_frameless_flag(args: &[String]) -> bool {
+    args.iter().any(|a| a == "--frameless")
+        || std::env::var("IPHONE_LINK_FRAMELESS")
+            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+            .unwrap_or(false)
+}
+
 fn main() {
     let args: Vec<String> = env::args().collect();
 
@@ -1361,7 +1375,11 @@ fn main() {
             let mut st_init = server_v4::AppState::default();
             server_v4::init_persistent_settings_from_disk(&mut st_init);
             let state = Arc::new(Mutex::new(st_init));
-            let code = native_ui::run_native_ui(listen_port, state, web_dir);
+            let ui_opts = native_ui::NativeUiLaunchOptions {
+                auto_mirror: parse_auto_mirror_flag(&args),
+                frameless: parse_frameless_flag(&args),
+            };
+            let code = native_ui::run_native_ui_with_options(listen_port, state, web_dir, ui_opts);
             drop(_single_instance_guard);
             std::process::exit(code);
         }

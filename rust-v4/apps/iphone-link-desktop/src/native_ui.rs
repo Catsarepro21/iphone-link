@@ -857,8 +857,18 @@ pub fn compute_active_video_physical_rect_with_drawer_w_and_mode(
     let _logical_w = (cw as f32) / scale;
     let logical_h = (ch as f32) / scale;
 
-    let stage_y = (NATIVE_TOP_BAR_HEIGHT * scale).round() as i32;
-    let nav_top_logical = (logical_h - NATIVE_QUICK_NAV_HEIGHT).max(NATIVE_TOP_BAR_HEIGHT + 16.0);
+    let top_bar_logical = if FRAMELESS_TOP_HIDDEN_NOW.load(Ordering::Relaxed) {
+        0.0
+    } else {
+        NATIVE_TOP_BAR_HEIGHT
+    };
+    let bottom_nav_logical = if FRAMELESS_BOTTOM_HIDDEN_NOW.load(Ordering::Relaxed) {
+        0.0
+    } else {
+        NATIVE_QUICK_NAV_HEIGHT
+    };
+    let stage_y = (top_bar_logical * scale).round() as i32;
+    let nav_top_logical = (logical_h - bottom_nav_logical).max(top_bar_logical + 16.0);
     let stage_bottom = ((nav_top_logical * scale).round() as i32).min(ch as i32);
     let stage_h = (stage_bottom - stage_y).max(16) as u32;
     let dw = drawer_w_logical.clamp(0.0, NATIVE_DRAWER_WIDTH);
@@ -5715,12 +5725,54 @@ fn schedule_fb_reset(ui_weak: slint::Weak<MainWindow>, reset_fn: impl Fn(&MainWi
 // INTERACTIVE NATIVE SLINT GUI ENTRYPOINT (`--native-ui`)
 // ============================================================================
 
+static FRAMELESS_TOP_HIDDEN_NOW: AtomicBool = AtomicBool::new(false);
+static FRAMELESS_BOTTOM_HIDDEN_NOW: AtomicBool = AtomicBool::new(false);
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NativeUiLaunchOptions {
+    pub auto_mirror: bool,
+    pub frameless: bool,
+}
+
+#[repr(C)]
+struct FramelessWinPoint {
+    x: i32,
+    y: i32,
+}
+
+#[repr(C)]
+struct FramelessWinRect {
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+}
+
+#[link(name = "user32")]
+extern "system" {
+    fn GetCursorPos(lp_point: *mut FramelessWinPoint) -> i32;
+    fn ScreenToClient(hwnd: isize, lp_point: *mut FramelessWinPoint) -> i32;
+    fn GetClientRect(hwnd: isize, lp_rect: *mut FramelessWinRect) -> i32;
+}
+
 /// Launches the single-process zero-WebView2 Native Slint GUI Shell (`iPhone Link.exe --native-ui`).
 pub fn run_native_ui(
     listen_port: u16,
     state: Arc<Mutex<server_v4::AppState>>,
     web_dir: PathBuf,
 ) -> i32 {
+    run_native_ui_with_options(listen_port, state, web_dir, NativeUiLaunchOptions::default())
+}
+
+/// Launches the Native Slint GUI Shell with explicit CLI launch flags (`--auto-mirror`, `--frameless`).
+pub fn run_native_ui_with_options(
+    listen_port: u16,
+    state: Arc<Mutex<server_v4::AppState>>,
+    web_dir: PathBuf,
+    launch_options: NativeUiLaunchOptions,
+) -> i32 {
+    FRAMELESS_TOP_HIDDEN_NOW.store(false, Ordering::Relaxed);
+    FRAMELESS_BOTTOM_HIDDEN_NOW.store(false, Ordering::Relaxed);
     // Keep lightweight headless NativeServer running for iOS 27 Shortcut Bridge & /api/debug/airplay-trace
     server_v4::set_headless_mode(true);
     let server = match server_v4::NativeServer::start(state.clone(), web_dir.clone(), listen_port) {
@@ -5751,6 +5803,7 @@ pub fn run_native_ui(
             return 1;
         }
     };
+    ui.set_frameless_mode(launch_options.frameless);
 
     // Hydrate initial state from user_settings.json (Fresh-install always defaults stream_mode="auto")
     let (
@@ -11712,7 +11765,131 @@ pub fn run_native_ui(
         })
         .ok();
 
+    let _launch_flags_timer: Option<slint::Timer> =
+        if launch_options.auto_mirror || launch_options.frameless {
+            let t = slint::Timer::default();
+            let ui_w_lf = ui.as_weak();
+            let st_lf = state.clone();
+            let sub_lf = subclass_state.clone();
+            let auto_mirror_on = launch_options.auto_mirror;
+            let frameless_on = launch_options.frameless;
+            let auto_mirror_fired = Rc::new(Cell::new(false));
+            let top_leave_at: Rc<Cell<Option<Instant>>> = Rc::new(Cell::new(None));
+            let bot_leave_at: Rc<Cell<Option<Instant>>> = Rc::new(Cell::new(None));
+            t.start(slint::TimerMode::Repeated, Duration::from_millis(60), move || {
+                let Some(u) = ui_w_lf.upgrade() else {
+                    return;
+                };
+                if auto_mirror_on
+                    && !auto_mirror_fired.get()
+                    && u.get_device_ready()
+                    && u.get_phase() == "idle"
+                {
+                    auto_mirror_fired.set(true);
+                    u.invoke_start_mirror();
+                }
+
+                if frameless_on {
+                    let phase_str = u.get_phase();
+                    let hide_chrome = phase_str == "starting" || phase_str == "running";
+                    let mut top_rev = u.get_top_chrome_revealed();
+                    let mut bot_rev = u.get_bottom_chrome_revealed();
+
+                    if hide_chrome {
+                        let hwnd_now = st_lf
+                            .lock()
+                            .map(|s| s.window_hwnd as isize)
+                            .unwrap_or(0);
+                        let mut in_top = false;
+                        let mut in_bot = false;
+                        if hwnd_now != 0 {
+                            let mut pt = FramelessWinPoint { x: 0, y: 0 };
+                            let mut rc = FramelessWinRect {
+                                left: 0,
+                                top: 0,
+                                right: 0,
+                                bottom: 0,
+                            };
+                            let ok_pt = unsafe {
+                                GetCursorPos(&mut pt) != 0
+                                    && ScreenToClient(hwnd_now, &mut pt) != 0
+                                    && GetClientRect(hwnd_now, &mut rc) != 0
+                            };
+                            if ok_pt {
+                                let scale = query_hwnd_scale(hwnd_now).max(0.5);
+                                let lx = (pt.x as f32) / scale;
+                                let ly = (pt.y as f32) / scale;
+                                let lw = ((rc.right - rc.left) as f32) / scale;
+                                let lh = ((rc.bottom - rc.top) as f32) / scale;
+                                let in_win = lx >= 0.0 && lx <= lw && ly >= 0.0 && ly <= lh;
+                                if in_win {
+                                    let top_thresh = if top_rev { 40.0 } else { 24.0 };
+                                    let bot_thresh = if bot_rev { 46.0 } else { 24.0 };
+                                    in_top = ly <= top_thresh;
+                                    in_bot = ly >= (lh - bot_thresh);
+                                }
+                            }
+                        }
+
+                        let now = Instant::now();
+                        if in_top {
+                            top_rev = true;
+                            top_leave_at.set(None);
+                        } else if top_rev {
+                            match top_leave_at.get() {
+                                None => top_leave_at.set(Some(now)),
+                                Some(since) if now.duration_since(since) >= Duration::from_millis(400) => {
+                                    top_rev = false;
+                                    top_leave_at.set(None);
+                                }
+                                _ => {}
+                            }
+                        }
+
+                        if in_bot {
+                            bot_rev = true;
+                            bot_leave_at.set(None);
+                        } else if bot_rev {
+                            match bot_leave_at.get() {
+                                None => bot_leave_at.set(Some(now)),
+                                Some(since) if now.duration_since(since) >= Duration::from_millis(400) => {
+                                    bot_rev = false;
+                                    bot_leave_at.set(None);
+                                }
+                                _ => {}
+                            }
+                        }
+                    } else {
+                        top_rev = false;
+                        bot_rev = false;
+                        top_leave_at.set(None);
+                        bot_leave_at.set(None);
+                    }
+
+                    if u.get_top_chrome_revealed() != top_rev {
+                        u.set_top_chrome_revealed(top_rev);
+                    }
+                    if u.get_bottom_chrome_revealed() != bot_rev {
+                        u.set_bottom_chrome_revealed(bot_rev);
+                    }
+
+                    let want_top_hidden = hide_chrome && !top_rev;
+                    let want_bot_hidden = hide_chrome && !bot_rev;
+                    let prev_top = FRAMELESS_TOP_HIDDEN_NOW.swap(want_top_hidden, Ordering::Relaxed);
+                    let prev_bot = FRAMELESS_BOTTOM_HIDDEN_NOW.swap(want_bot_hidden, Ordering::Relaxed);
+                    if prev_top != want_top_hidden || prev_bot != want_bot_hidden {
+                        sub_lf.needs_bounds_sync.store(true, Ordering::SeqCst);
+                    }
+                }
+            });
+            Some(t)
+        } else {
+            None
+        };
+
     let _ = slint::run_event_loop();
+    FRAMELESS_TOP_HIDDEN_NOW.store(false, Ordering::Relaxed);
+    FRAMELESS_BOTTOM_HIDDEN_NOW.store(false, Ordering::Relaxed);
 
     // Clean teardown in exact creator-thread order (< 300ms deterministic shutdown)
     stop_poller.store(true, Ordering::SeqCst);
